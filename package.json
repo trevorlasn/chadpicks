@@ -5,7 +5,7 @@
   "homepage": "https://chadpicks.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/trevorlasn/chadpicks.git"
+    "url": "git+https://github.com/trevorlasn/chadpicks.git"
   },
   "bugs": {
     "url": "https://github.com/trevorlasn/chadpicks/issues"
@@ -13,7 +13,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "chadpicks": "./bin/chadpicks.mjs"
+    "chadpicks": "bin/chadpicks.mjs"
   },
   "files": [
     "bin/",
