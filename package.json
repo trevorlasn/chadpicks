@@ -18,6 +18,9 @@
   "files": [
     "bin/",
     "skills/",
+    "AGENTS.md",
+    "plugin.json",
+    "mcp.json",
     "README.md",
     "LICENSE"
   ],
