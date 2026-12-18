@@ -61,6 +61,6 @@ curl -s -H "Authorization: Bearer $KEY" https://chadpicks.com/sandbox/api/v1/pic
 ## CLI
 
 ```bash
-npx -y github:trevorlasn/chadpicks stats
-npx -y github:trevorlasn/chadpicks mcp-url
+npx -y chadpicks stats
+npx -y chadpicks mcp-url
 ```

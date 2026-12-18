@@ -8,23 +8,24 @@ Official zero-dependency CLI and agent skills for [ChadPicks](https://chadpicks.
 - REST API Docs: https://chadpicks.com/api (OpenAPI 3.1: https://chadpicks.com/openapi.json)
 - MCP Server Docs: https://chadpicks.com/mcp
 - Developer Portal: https://chadpicks.com/developers
+- npm Package: https://www.npmjs.com/package/chadpicks
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/com.chadpicks%2Fmcp/versions/latest
 
 ## CLI (Node.js 20+)
 
-Run directly with `npx`:
+Install globally with `npm install -g chadpicks`, or run directly with `npx`:
 
 ```bash
 # Public endpoints (no API key required)
-npx -y github:trevorlasn/chadpicks stats
-npx -y github:trevorlasn/chadpicks stats --league nba
-npx -y github:trevorlasn/chadpicks bookmakers
-npx -y github:trevorlasn/chadpicks leagues
-npx -y github:trevorlasn/chadpicks ledger --limit 10
-npx -y github:trevorlasn/chadpicks verify 93
+npx -y chadpicks stats
+npx -y chadpicks stats --league nba
+npx -y chadpicks bookmakers
+npx -y chadpicks leagues
+npx -y chadpicks ledger --limit 10
+npx -y chadpicks verify 93
 
 # Instant stateless sandbox key (no signup)
-npx -y github:trevorlasn/chadpicks sandbox-key
+npx -y chadpicks sandbox-key
 ```
 
 Live pick endpoints require an active **All Access** API key (`cp_live_...`) from https://chadpicks.com/account#api-keys:
@@ -32,12 +33,12 @@ Live pick endpoints require an active **All Access** API key (`cp_live_...`) fro
 ```bash
 export CHADPICKS_API_KEY="cp_live_YOUR_API_KEY"
 # Or save with chmod 0600 to ~/.config/chadpicks/config.json:
-# npx -y github:trevorlasn/chadpicks login cp_live_YOUR_API_KEY
+# npx -y chadpicks login cp_live_YOUR_API_KEY
 
-npx -y github:trevorlasn/chadpicks today
-npx -y github:trevorlasn/chadpicks picks --status settled --limit 25
-npx -y github:trevorlasn/chadpicks pick 93
-npx -y github:trevorlasn/chadpicks me
+npx -y chadpicks today
+npx -y chadpicks picks --status settled --limit 25
+npx -y chadpicks pick 93
+npx -y chadpicks me
 ```
 
 ## Agent Skills (`skills.sh`)

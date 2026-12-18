@@ -31,9 +31,9 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 
 ```bash
 export CHADPICKS_API_KEY="cp_live_..."
-npx -y github:trevorlasn/chadpicks today
-npx -y github:trevorlasn/chadpicks picks --status settled --limit 25
-npx -y github:trevorlasn/chadpicks pick 93
+npx -y chadpicks today
+npx -y chadpicks picks --status settled --limit 25
+npx -y chadpicks pick 93
 ```
 
 ## Notes

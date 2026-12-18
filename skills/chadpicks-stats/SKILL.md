@@ -21,9 +21,9 @@ Use this skill to read verified Season I performance statistics from [ChadPicks]
 ## CLI
 
 ```bash
-npx -y github:trevorlasn/chadpicks stats
-npx -y github:trevorlasn/chadpicks stats --league nba
-npx -y github:trevorlasn/chadpicks leagues
+npx -y chadpicks stats
+npx -y chadpicks stats --league nba
+npx -y chadpicks leagues
 ```
 
 ## Reporting Rules

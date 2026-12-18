@@ -19,8 +19,8 @@ Use this skill to compare same-side frozen release prices recorded at pick publi
 ## CLI
 
 ```bash
-npx -y github:trevorlasn/chadpicks bookmakers
-npx -y github:trevorlasn/chadpicks bookmakers --league nhl
+npx -y chadpicks bookmakers
+npx -y chadpicks bookmakers --league nhl
 ```
 
 ## Notes

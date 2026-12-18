@@ -19,8 +19,8 @@ Every pick on [ChadPicks](https://chadpicks.com/ledger) is sealed with a SHA-256
 ## CLI
 
 ```bash
-npx -y github:trevorlasn/chadpicks ledger --limit 10
-npx -y github:trevorlasn/chadpicks verify 93
+npx -y chadpicks ledger --limit 10
+npx -y chadpicks verify 93
 ```
 
 ## Verification Formula
