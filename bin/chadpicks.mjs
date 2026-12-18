@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+/**
+ * Official ChadPicks CLI (https://chadpicks.com).
+ * Zero runtime dependencies; uses Node.js built-in fetch.
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+const VERSION = "1.0.0";
+const DEFAULT_ORIGIN = "https://chadpicks.com";
+const CONFIG_PATH = join(homedir(), ".config", "chadpicks", "config.json");
+
+function loadSavedKey() {
+  if (!existsSync(CONFIG_PATH)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+    return typeof parsed?.apiKey === "string" && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveKey(apiKey) {
+  mkdirSync(dirname(CONFIG_PATH), { recursive: true, mode: 0o700 });
+  writeFileSync(CONFIG_PATH, `${JSON.stringify({ apiKey }, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(CONFIG_PATH, 0o600);
+}
+
+function resolveKey(flagKey) {
+  return flagKey || process.env.CHADPICKS_API_KEY?.trim() || loadSavedKey() || null;
+}
+
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq > 0) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      } else {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("-")) {
+          flags[arg.slice(2)] = next;
+          i += 1;
+        } else {
+          flags[arg.slice(2)] = true;
+        }
+      }
+    } else if (arg === "-h") {
+      flags.help = true;
+    } else if (arg === "-v") {
+      flags.version = true;
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+function buildQuery(entries) {
+  const params = new URLSearchParams();
+  for (const [k, v] of entries) {
+    if (v !== undefined && v !== null && v !== "" && v !== false) params.set(k, String(v));
+  }
+  const q = params.toString();
+  return q ? `?${q}` : "";
+}
+
+async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox = false } = {}) {
+  const base = sandbox ? `${origin}/sandbox` : origin;
+  const headers = { accept: "application/json", "user-agent": `chadpicks-cli/${VERSION}` };
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+  const res = await fetch(`${base}${path}`, { method, headers });
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    process.stderr.write(`${JSON.stringify(data, null, 2)}\n`);
+    process.exitCode = 1;
+    return null;
+  }
+  return data;
+}
+
+function printHelp() {
+  process.stdout.write(`chadpicks v${VERSION} — CLI for ChadPicks (https://chadpicks.com)
+
+Usage:
+  chadpicks <command> [options]
+
+Commands (public, no key required):
+  stats [--league <slug>]                              Season I track record (W-L, ROI, CLV)
+  bookmakers [--league <slug>]                         Frozen multi-venue release-price comparison
+  leagues                                              List tracked sports and esports categories
+  ledger [--league <slug>] [--state sealed|opened]     List SHA-256 proof ledger entries
+         [--limit <1-100>] [--cursor <token>]
+  verify <pick_id>                                     Inspect one pick's SHA-256 commitment
+  sandbox-key                                          Mint a free stateless cp_test_ sandbox key
+  mcp-url                                              Print remote MCP URL and client commands
+
+Commands (All Access API key required on production; use --sandbox for fixtures):
+  today [--league <slug>]                              Today's slate (US Eastern product day)
+  free                                                 Today's designated free pick
+  picks [--league <slug>] [--status settled|open|all]  Paginated pick archive
+        [--date YYYY-MM-DD] [--limit <1-100>] [--cursor <token>]
+  pick <pick_id>                                       Single pick by ID
+  me                                                   Authenticated key and plan status
+  tails                                                Signed-in member's tailed picks
+
+Authentication:
+  login <api_key>                                      Save cp_live_... key to ~/.config/chadpicks/config.json
+  logout                                               Remove saved API key
+  (Or set CHADPICKS_API_KEY in your environment, or pass --key <api_key>.)
+
+Global flags:
+  --sandbox                                            Target /sandbox/api/v1/* synthetic fixtures
+  --key <api_key>                                      Override API key for this command
+  --origin <url>                                       Override origin (default: ${DEFAULT_ORIGIN})
+  --compact                                            Print compact single-line JSON
+  -v, --version                                        Print version
+  -h, --help                                           Show this help
+`);
+}
+
+function printJson(value, compact) {
+  if (value === null || value === undefined) return;
+  process.stdout.write(`${JSON.stringify(value, null, compact ? 0 : 2)}\n`);
+}
+
+async function main() {
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  if (flags.version) {
+    process.stdout.write(`${VERSION}\n`);
+    return;
+  }
+  const cmd = positionals[0];
+  if (!cmd || cmd === "help" || flags.help) {
+    printHelp();
+    return;
+  }
+
+  const origin = typeof flags.origin === "string" ? flags.origin.replace(/\/+$/u, "") : DEFAULT_ORIGIN;
+  const sandbox = Boolean(flags.sandbox);
+  const compact = Boolean(flags.compact);
+  const apiKey = resolveKey(typeof flags.key === "string" ? flags.key : null);
+
+  if (cmd === "login") {
+    const key = positionals[1]?.trim();
+    if (!key) {
+      process.stderr.write("Usage: chadpicks login <cp_live_...>\n");
+      process.exitCode = 2;
+      return;
+    }
+    saveKey(key);
+    process.stdout.write(`Saved API key to ${CONFIG_PATH} (mode 0600).\n`);
+    return;
+  }
+
+  if (cmd === "logout") {
+    if (existsSync(CONFIG_PATH)) rmSync(CONFIG_PATH);
+    process.stdout.write("Removed saved API key.\n");
+    return;
+  }
+
+  if (cmd === "mcp-url") {
+    const mcpUrl = `${origin}/mcp`;
+    process.stdout.write(`MCP endpoint: ${mcpUrl}
+Docs:         ${mcpUrl}
+Server card:  ${origin}/.well-known/mcp/server-card.json
+Registry:     https://registry.modelcontextprotocol.io/v0.1/servers/com.chadpicks%2Fmcp/versions/latest
+
+Claude Code:
+  claude mcp add --transport http chadpicks ${mcpUrl} --header 'Authorization: Bearer \${CHADPICKS_API_KEY}' --scope user
+
+Codex:
+  codex mcp add chadpicks --url ${mcpUrl} --bearer-token-env-var CHADPICKS_API_KEY
+
+Antigravity CLI (flags before server name):
+  agy mcp add --header "Authorization: Bearer cp_live_YOUR_API_KEY" chadpicks ${mcpUrl}
+`);
+    return;
+  }
+
+  if (cmd === "sandbox-key") {
+    const data = await apiFetch(origin, "/sandbox/api/v1/keys", { method: "POST" });
+    printJson(data, compact);
+    return;
+  }
+
+  if (cmd === "stats") {
+    const q = buildQuery([["league", flags.league]]);
+    printJson(await apiFetch(origin, `/api/v1/stats${q}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "bookmakers") {
+    const q = buildQuery([["league", flags.league]]);
+    printJson(await apiFetch(origin, `/api/v1/bookmakers${q}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "leagues") {
+    printJson(await apiFetch(origin, "/api/v1/leagues", { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "ledger") {
+    const q = buildQuery([
+      ["league", flags.league],
+      ["state", flags.state],
+      ["limit", flags.limit],
+      ["cursor", flags.cursor],
+    ]);
+    printJson(await apiFetch(origin, `/api/v1/ledger${q}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "verify") {
+    const id = positionals[1];
+    if (!id) {
+      process.stderr.write("Usage: chadpicks verify <pick_id>\n");
+      process.exitCode = 2;
+      return;
+    }
+    printJson(await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "today") {
+    const q = buildQuery([["league", flags.league]]);
+    printJson(await apiFetch(origin, `/api/v1/picks/today${q}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "free") {
+    printJson(await apiFetch(origin, "/api/v1/picks/today?free=1", { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "picks") {
+    const q = buildQuery([
+      ["league", flags.league],
+      ["status", flags.status],
+      ["date", flags.date],
+      ["limit", flags.limit],
+      ["cursor", flags.cursor],
+    ]);
+    printJson(await apiFetch(origin, `/api/v1/picks${q}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "pick") {
+    const id = positionals[1];
+    if (!id) {
+      process.stderr.write("Usage: chadpicks pick <pick_id>\n");
+      process.exitCode = 2;
+      return;
+    }
+    printJson(await apiFetch(origin, `/api/v1/picks/${encodeURIComponent(id)}`, { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "me") {
+    printJson(await apiFetch(origin, "/api/v1/me", { apiKey, sandbox }), compact);
+    return;
+  }
+
+  if (cmd === "tails") {
+    printJson(await apiFetch(origin, "/api/v1/tails", { apiKey, sandbox }), compact);
+    return;
+  }
+
+  process.stderr.write(`Unknown command: ${cmd}\nRun "chadpicks --help" for usage.\n`);
+  process.exitCode = 2;
+}
+
+main().catch((err) => {
+  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+  process.exitCode = 1;
+});
