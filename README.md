@@ -36,6 +36,8 @@ export CHADPICKS_API_KEY="cp_live_YOUR_API_KEY"
 # npx -y chadpicks login cp_live_YOUR_API_KEY
 
 npx -y chadpicks today
+npx -y chadpicks today --upcoming
+npx -y chadpicks free
 npx -y chadpicks picks --status settled --limit 25
 npx -y chadpicks pick 93
 npx -y chadpicks me

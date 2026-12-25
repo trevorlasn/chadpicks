@@ -1,0 +1,216 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Pack and rehearse the npm OIDC publish without publishing."
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'trevorlasn/chadpicks' &&
+      (github.event_name == 'release' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      published: ${{ steps.published.outputs.published }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.repository.default_branch }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check CLI syntax, version parity, and release tag
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          node --check bin/chadpicks.mjs
+          version="$(node -e 'import("node:fs").then(fs => console.log(JSON.parse(fs.readFileSync("./package.json","utf8")).version))')"
+          plugin_version="$(node -e 'import("node:fs").then(fs => console.log(JSON.parse(fs.readFileSync("./plugin.json","utf8")).version))')"
+          cli_version="$(node bin/chadpicks.mjs --version)"
+          if [ "$version" != "$plugin_version" ] || [ "$version" != "$cli_version" ]; then
+            echo "::error::Version mismatch: package.json=${version}, plugin.json=${plugin_version}, cli=${cli_version}" >&2
+            exit 1
+          fi
+          if [ "$EVENT" = "release" ] && [ "$TAG" != "v${version}" ]; then
+            echo "::error::release tag ${TAG} does not match package.json version ${version}; tag v${version}" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether version is already on npm
+        id: published
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          if out="$(npm view --prefer-online "chadpicks@${VERSION}" version 2>&1)"; then
+            if [ -n "$out" ]; then
+              echo "::notice::chadpicks@${VERSION} is already on npm; skipping publish."
+              printf 'published=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            case "$out" in
+              *E404*|*"is not in this registry"*|*"No match found"*) : ;;
+              *)
+                echo "::error::could not determine whether ${VERSION} is published" >&2
+                printf '%s\n' "$out" >&2
+                exit 1
+                ;;
+            esac
+          fi
+          printf 'published=false\n' >> "$GITHUB_OUTPUT"
+
+      - name: Pack and inspect tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          filename="$(npm pack --json | node -e '
+            let s = "";
+            process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const report = JSON.parse(s);
+              const packages = Array.isArray(report) ? report : Object.values(report);
+              if (packages.length !== 1 || packages[0]?.name !== "chadpicks") {
+                console.error("pack report must describe chadpicks");
+                process.exit(1);
+              }
+              const p = packages[0];
+              const files = p.files.map((x) => x.path);
+              const need = ["package.json", "plugin.json", "mcp.json", "AGENTS.md", "README.md", "LICENSE", "bin/chadpicks.mjs"];
+              const missing = need.filter((x) => !files.includes(x));
+              if (missing.length) {
+                console.error(`tarball missing ${missing.join(", ")}`);
+                process.exit(1);
+              }
+              process.stdout.write(p.filename);
+            });
+          ')"
+          test -f "$filename"
+          mv -- "$filename" chadpicks-package.tgz
+          digest="$(sha256sum chadpicks-package.tgz | cut -d' ' -f1)"
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: chadpicks-tarball
+          path: chadpicks-package.tgz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: >-
+      github.repository == 'trevorlasn/chadpicks' &&
+      (github.event_name == 'release' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
+      (needs.build.outputs.published != 'true' || inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Require npm 11.5.1+
+        run: |
+          set -euo pipefail
+          version="$(npm --version)"
+          lowest="$(printf '11.5.1\n%s\n' "$version" | sort -V | head -n1)"
+          if [ "$lowest" != "11.5.1" ]; then
+            echo "::error::npm ${version} is below 11.5.1" >&2
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: chadpicks-tarball
+
+      - name: Verify tarball digest and manifest
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum chadpicks-package.tgz | cut -d' ' -f1)"
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::error::tarball digest mismatch (${actual} != ${EXPECTED_SHA256})" >&2
+            exit 1
+          fi
+          rm -rf manifest-check && mkdir manifest-check
+          tar --strip-components=1 --no-same-owner --no-same-permissions -xf chadpicks-package.tgz -C manifest-check
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("./manifest-check/package.json", "utf8"));
+            if (m.name !== "chadpicks") process.exit(1);
+            if (m.version !== process.env.EXPECTED_VERSION) process.exit(1);
+            const pc = m.publishConfig ?? {};
+            if (Object.keys(pc).some((k) => k !== "access")) process.exit(1);
+          '
+
+      - name: Publish
+        id: publish
+        env:
+          NPM_CONFIG_LOGLEVEL: verbose
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(publish ./chadpicks-package.tgz --access public --provenance --registry https://registry.npmjs.org/)
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          set +o pipefail
+          npm "${args[@]}" 2>&1 | tee publish-output.log
+          status="${PIPESTATUS[0]}"
+          set -o pipefail
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            if grep -q 'Successfully retrieved and set token' publish-output.log; then
+              echo "dry run: npm OIDC token exchange succeeded"
+            else
+              echo "::error::dry run finished without npm OIDC token exchange; register trevorlasn/chadpicks publish.yml (environment: npm) as a Trusted Publisher on npmjs.com" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Verify npm registry serves version
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 20); do
+            if npm view --prefer-online "chadpicks@${VERSION}" version >/dev/null 2>&1; then
+              echo "published and visible: chadpicks@${VERSION}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::chadpicks@${VERSION} not visible after 5 minutes" >&2
+          exit 1

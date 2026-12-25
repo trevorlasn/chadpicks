@@ -25,4 +25,4 @@ npx -y chadpicks verify 93
 
 ## Verification Formula
 
-For an `opened` entry, compute `sha256(utf8(canonical_json) || nonce)` and compare against `commitment_hash`. For a `sealed` (pending) entry, confirm the commitment hash is published and wait until settlement for the nonce to open.
+For an `opened` entry, compute `sha256(utf8(payload_canonical_json) || hex_decode(commitment_nonce))` without re-serializing `payload_canonical_json`, and compare the lowercase hex digest against `commitment_hash`. Running `npx -y chadpicks verify <pick_id>` computes this locally via Node's `node:crypto` and attaches `localVerification: { verified, expectedHash, computedHash }` (exiting non-zero on any mismatch). For a `sealed` (pending) entry, confirm the commitment hash is published and wait until settlement for the nonce to open.

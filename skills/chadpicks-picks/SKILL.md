@@ -16,13 +16,13 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 
 ## REST Endpoints (Cursor-Paginated)
 
-- `GET https://chadpicks.com/api/v1/picks/today` — today's slate (US Eastern product day). Optional `?league=<slug>`.
+- `GET https://chadpicks.com/api/v1/picks/today` — today's slate (US Eastern product day), plus `upcomingCount` for future-dated released picks. Optional `?league=<slug>`, `?include_upcoming=1` (include future-dated picks), and `?free=1` (filter to designated free picks).
 - `GET https://chadpicks.com/api/v1/picks?status=settled|open|all&league=<slug>&date=YYYY-MM-DD&limit=25&cursor=<token>` — returns `picks`, `count`, `total`, `limit`, `hasMore`, and `nextCursor`. Pass `nextCursor` as `cursor` on the next call until `hasMore` is `false`.
 - `GET https://chadpicks.com/api/v1/picks/{id}` — single pick by numeric ID.
 
 ## MCP Tools (`https://chadpicks.com/mcp`)
 
-- `get_picks_today`
+- `get_picks_today` (optional `league`, `include_upcoming`)
 - `get_free_pick_today`
 - `get_pick` (`id`)
 - `list_settled_picks` (`league`, `date`, `limit`, `cursor`)
@@ -32,6 +32,8 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 ```bash
 export CHADPICKS_API_KEY="cp_live_..."
 npx -y chadpicks today
+npx -y chadpicks today --upcoming
+npx -y chadpicks free
 npx -y chadpicks picks --status settled --limit 25
 npx -y chadpicks pick 93
 ```

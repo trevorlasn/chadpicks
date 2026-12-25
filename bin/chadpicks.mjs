@@ -8,7 +8,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-const VERSION = "1.0.0";
+const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const VERSION = typeof PKG.version === "string" ? PKG.version : "1.0.1";
 const DEFAULT_ORIGIN = "https://chadpicks.com";
 const CONFIG_PATH = join(homedir(), ".config", "chadpicks", "config.json");
 
@@ -33,6 +34,7 @@ function resolveKey(flagKey) {
 }
 
 const BOOLEAN_FLAGS = new Set(["sandbox", "compact", "help", "version", "upcoming"]);
+const VALUE_FLAGS = new Set(["league", "state", "limit", "cursor", "status", "date", "key", "origin"]);
 
 function parseBooleanValue(raw) {
   const normalized = String(raw).trim().toLowerCase();
@@ -43,6 +45,7 @@ function parseBooleanValue(raw) {
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
+  let error = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--") {
@@ -54,11 +57,23 @@ function parseArgs(argv) {
       if (eq > 0) {
         const name = arg.slice(2, eq);
         const rawVal = arg.slice(eq + 1);
+        if (VALUE_FLAGS.has(name) && rawVal.trim() === "") {
+          error = `Missing value for --${name}`;
+          break;
+        }
         flags[name] = BOOLEAN_FLAGS.has(name) ? parseBooleanValue(rawVal) : rawVal;
       } else {
         const name = arg.slice(2);
         if (BOOLEAN_FLAGS.has(name)) {
           flags[name] = true;
+        } else if (VALUE_FLAGS.has(name)) {
+          const next = argv[i + 1];
+          if (next === undefined || next.startsWith("-")) {
+            error = `Missing value for --${name}`;
+            break;
+          }
+          flags[name] = next;
+          i += 1;
         } else {
           const next = argv[i + 1];
           if (next !== undefined && !next.startsWith("-")) {
@@ -77,7 +92,24 @@ function parseArgs(argv) {
       positionals.push(arg);
     }
   }
-  return { positionals, flags };
+  return { positionals, flags, error };
+}
+
+function encodeSinglePathSegment(raw, label) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    /[\u0000-\u001f\u007f]/u.test(trimmed)
+  ) {
+    process.stderr.write(`Invalid ${label}: must be a non-empty single path segment.\n`);
+    process.exitCode = 2;
+    return null;
+  }
+  return encodeURIComponent(trimmed);
 }
 
 function verifyOpenedLedgerLocally(entry) {
@@ -140,7 +172,7 @@ Commands (public, no key required):
   leagues                                              List tracked sports and esports categories
   ledger [--league <slug>] [--state sealed|opened]     List SHA-256 proof ledger entries
          [--limit <1-100>] [--cursor <token>]
-  verify <pick_id>                                     Inspect one pick's SHA-256 commitment
+  verify <pick_id>                                     Inspect and locally verify one pick's SHA-256 commitment
   sandbox-key                                          Mint a free stateless cp_test_ sandbox key
   mcp-url                                              Print remote MCP URL and client commands
 
@@ -174,7 +206,12 @@ function printJson(value, compact) {
 }
 
 async function main() {
-  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  const { positionals, flags, error } = parseArgs(process.argv.slice(2));
+  if (error) {
+    process.stderr.write(`${error}\n`);
+    process.exitCode = 2;
+    return;
+  }
   if (flags.version) {
     process.stdout.write(`${VERSION}\n`);
     return;
@@ -262,13 +299,15 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "verify") {
-    const id = positionals[1];
-    if (!id) {
+    const rawId = positionals[1];
+    if (!rawId) {
       process.stderr.write("Usage: chadpicks verify <pick_id>\n");
       process.exitCode = 2;
       return;
     }
-    const resp = await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox });
+    const encodedId = encodeSinglePathSegment(rawId, "pick_id");
+    if (!encodedId) return;
+    const resp = await apiFetch(origin, `/api/v1/ledger/${encodedId}`, { apiKey, sandbox });
     if (!resp) return;
     const ledgerEntry = resp && typeof resp === "object" && resp.entry && typeof resp.entry === "object" ? resp.entry : resp;
     const localVerification = verifyOpenedLedgerLocally(ledgerEntry);
@@ -307,13 +346,15 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "pick") {
-    const id = positionals[1];
-    if (!id) {
+    const rawId = positionals[1];
+    if (!rawId) {
       process.stderr.write("Usage: chadpicks pick <pick_id>\n");
       process.exitCode = 2;
       return;
     }
-    printJson(await apiFetch(origin, `/api/v1/picks/${encodeURIComponent(id)}`, { apiKey, sandbox }), compact);
+    const encodedId = encodeSinglePathSegment(rawId, "pick_id");
+    if (!encodedId) return;
+    printJson(await apiFetch(origin, `/api/v1/picks/${encodedId}`, { apiKey, sandbox }), compact);
     return;
   }
 
