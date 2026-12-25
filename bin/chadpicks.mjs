@@ -3,6 +3,7 @@
  * Official ChadPicks CLI (https://chadpicks.com).
  * Zero runtime dependencies; uses Node.js built-in fetch.
  */
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -31,6 +32,14 @@ function resolveKey(flagKey) {
   return flagKey || process.env.CHADPICKS_API_KEY?.trim() || loadSavedKey() || null;
 }
 
+const BOOLEAN_FLAGS = new Set(["sandbox", "compact", "help", "version", "upcoming"]);
+
+function parseBooleanValue(raw) {
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") return false;
+  return true;
+}
+
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
@@ -43,14 +52,21 @@ function parseArgs(argv) {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq > 0) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        const name = arg.slice(2, eq);
+        const rawVal = arg.slice(eq + 1);
+        flags[name] = BOOLEAN_FLAGS.has(name) ? parseBooleanValue(rawVal) : rawVal;
       } else {
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith("-")) {
-          flags[arg.slice(2)] = next;
-          i += 1;
+        const name = arg.slice(2);
+        if (BOOLEAN_FLAGS.has(name)) {
+          flags[name] = true;
         } else {
-          flags[arg.slice(2)] = true;
+          const next = argv[i + 1];
+          if (next !== undefined && !next.startsWith("-")) {
+            flags[name] = next;
+            i += 1;
+          } else {
+            flags[name] = true;
+          }
         }
       }
     } else if (arg === "-h") {
@@ -62,6 +78,25 @@ function parseArgs(argv) {
     }
   }
   return { positionals, flags };
+}
+
+function verifyOpenedLedgerLocally(entry) {
+  if (!entry || typeof entry !== "object" || entry.state !== "opened") return null;
+  const canonical = typeof entry.payload_canonical_json === "string" ? entry.payload_canonical_json : null;
+  const nonceHex = typeof entry.commitment_nonce === "string" ? entry.commitment_nonce : null;
+  const expectedHash = typeof entry.commitment_hash === "string" ? entry.commitment_hash.toLowerCase() : null;
+  if (!canonical || !nonceHex || !expectedHash || nonceHex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(nonceHex)) {
+    return { verified: false, expectedHash, computedHash: null, reason: "Missing or malformed opened proof fields" };
+  }
+  const computedHash = createHash("sha256")
+    .update(Buffer.from(canonical, "utf8"))
+    .update(Buffer.from(nonceHex, "hex"))
+    .digest("hex");
+  return {
+    verified: computedHash === expectedHash,
+    expectedHash,
+    computedHash,
+  };
 }
 
 function buildQuery(entries) {
@@ -110,7 +145,7 @@ Commands (public, no key required):
   mcp-url                                              Print remote MCP URL and client commands
 
 Commands (All Access API key required on production; use --sandbox for fixtures):
-  today [--league <slug>]                              Today's slate (US Eastern product day)
+  today [--league <slug>] [--upcoming]                 Today's slate (plus upcoming days with --upcoming)
   free                                                 Today's designated free pick
   picks [--league <slug>] [--status settled|open|all]  Paginated pick archive
         [--date YYYY-MM-DD] [--limit <1-100>] [--cursor <token>]
@@ -233,12 +268,22 @@ Antigravity CLI (flags before server name):
       process.exitCode = 2;
       return;
     }
-    printJson(await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox }), compact);
+    const entry = await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox });
+    if (!entry) return;
+    const localVerification = verifyOpenedLedgerLocally(entry);
+    if (localVerification) {
+      entry.localVerification = localVerification;
+      if (!localVerification.verified) process.exitCode = 1;
+    }
+    printJson(entry, compact);
     return;
   }
 
   if (cmd === "today") {
-    const q = buildQuery([["league", flags.league]]);
+    const q = buildQuery([
+      ["league", flags.league],
+      ["include_upcoming", flags.upcoming ? "1" : undefined],
+    ]);
     printJson(await apiFetch(origin, `/api/v1/picks/today${q}`, { apiKey, sandbox }), compact);
     return;
   }
