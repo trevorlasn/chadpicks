@@ -24,7 +24,7 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 
 - `get_picks_today` (optional `league`, `include_upcoming`)
 - `get_free_pick_today`
-- `get_pick` (`id`)
+- `get_pick` (`pick_id`)
 - `list_settled_picks` (`league`, `date`, `limit`, `cursor`)
 
 ## CLI

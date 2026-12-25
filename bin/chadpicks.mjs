@@ -9,8 +9,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const VERSION = typeof PKG.version === "string" ? PKG.version : "1.0.1";
+const VERSION = typeof PKG.version === "string" ? PKG.version : "1.0.2";
 const DEFAULT_ORIGIN = "https://chadpicks.com";
+const DEFAULT_TIMEOUT_MS = 15_000;
 const CONFIG_PATH = join(homedir(), ".config", "chadpicks", "config.json");
 
 function loadSavedKey() {
@@ -29,12 +30,68 @@ function saveKey(apiKey) {
   chmodSync(CONFIG_PATH, 0o600);
 }
 
-function resolveKey(flagKey) {
-  return flagKey || process.env.CHADPICKS_API_KEY?.trim() || loadSavedKey() || null;
+function resolveKey({ flagKey, origin, sandbox }) {
+  if (flagKey !== null) {
+    const cleaned = flagKey.trim().replace(/^Bearer\s+/iu, "").trim();
+    if (!cleaned || /[\s\u0000-\u001f\u007f]/u.test(cleaned)) {
+      return { ok: false, error: "Invalid --key: API key must not be empty or contain whitespace/control characters." };
+    }
+    if (sandbox && cleaned.startsWith("cp_live_")) {
+      return {
+        ok: false,
+        error: 'Refusing to send a live cp_live_ key with --sandbox; mint a sandbox key via "chadpicks sandbox-key".',
+      };
+    }
+    return { ok: true, apiKey: cleaned };
+  }
+  // Never attach ambient saved/env keys to a non-default origin unless --key was explicitly passed.
+  if (origin !== DEFAULT_ORIGIN) {
+    return { ok: true, apiKey: null };
+  }
+  const ambient = (process.env.CHADPICKS_API_KEY?.trim() || loadSavedKey() || "")
+    .replace(/^Bearer\s+/iu, "")
+    .trim();
+  if (!ambient || /[\s\u0000-\u001f\u007f]/u.test(ambient)) {
+    return { ok: true, apiKey: null };
+  }
+  if (sandbox && ambient.startsWith("cp_live_")) {
+    return { ok: true, apiKey: null };
+  }
+  return { ok: true, apiKey: ambient };
+}
+
+function validateOrigin(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, error: `Invalid --origin: "${raw}" is not a valid URL.` };
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  const isHttps = protocol === "https:" && parsed.hostname.length > 0;
+  const isLoopbackHttp =
+    protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]");
+  if (!isHttps && !isLoopbackHttp) {
+    return {
+      ok: false,
+      error: "Invalid --origin: must use https:// (or loopback http://localhost, 127.0.0.1, or [::1]).",
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "Invalid --origin: URL credentials (username/password) are not allowed." };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, error: "Invalid --origin: query strings and fragments are not allowed." };
+  }
+  if (parsed.pathname !== "/" && parsed.pathname !== "") {
+    return { ok: false, error: "Invalid --origin: path must be empty or '/'." };
+  }
+  return { ok: true, origin: parsed.origin };
 }
 
 const BOOLEAN_FLAGS = new Set(["sandbox", "compact", "help", "version", "upcoming"]);
-const VALUE_FLAGS = new Set(["league", "state", "limit", "cursor", "status", "date", "key", "origin"]);
+const VALUE_FLAGS = new Set(["league", "state", "limit", "cursor", "status", "date", "key", "origin", "timeout-ms"]);
 
 function parseBooleanValue(raw) {
   const normalized = String(raw).trim().toLowerCase();
@@ -54,9 +111,13 @@ function parseArgs(argv) {
     }
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
-      if (eq > 0) {
+      if (eq !== -1) {
         const name = arg.slice(2, eq);
         const rawVal = arg.slice(eq + 1);
+        if (!name || (!BOOLEAN_FLAGS.has(name) && !VALUE_FLAGS.has(name))) {
+          error = `Unknown option: ${arg.slice(0, eq) || arg}`;
+          break;
+        }
         if (VALUE_FLAGS.has(name) && rawVal.trim() === "") {
           error = `Missing value for --${name}`;
           break;
@@ -75,19 +136,17 @@ function parseArgs(argv) {
           flags[name] = next;
           i += 1;
         } else {
-          const next = argv[i + 1];
-          if (next !== undefined && !next.startsWith("-")) {
-            flags[name] = next;
-            i += 1;
-          } else {
-            flags[name] = true;
-          }
+          error = `Unknown option: --${name}`;
+          break;
         }
       }
     } else if (arg === "-h") {
       flags.help = true;
     } else if (arg === "-v") {
       flags.version = true;
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      error = `Unknown option: ${arg}`;
+      break;
     } else {
       positionals.push(arg);
     }
@@ -140,11 +199,15 @@ function buildQuery(entries) {
   return q ? `?${q}` : "";
 }
 
-async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox = false } = {}) {
+async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox = false, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const base = sandbox ? `${origin}/sandbox` : origin;
   const headers = { accept: "application/json", "user-agent": `chadpicks-cli/${VERSION}` };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const res = await fetch(`${base}${path}`, { method, headers });
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
   const text = await res.text();
   let data;
   try {
@@ -194,6 +257,7 @@ Global flags:
   --sandbox                                            Target /sandbox/api/v1/* synthetic fixtures
   --key <api_key>                                      Override API key for this command
   --origin <url>                                       Override origin (default: ${DEFAULT_ORIGIN})
+  --timeout-ms <ms>                                    Request timeout in milliseconds (default: ${DEFAULT_TIMEOUT_MS})
   --compact                                            Print compact single-line JSON
   -v, --version                                        Print version
   -h, --help                                           Show this help
@@ -222,15 +286,41 @@ async function main() {
     return;
   }
 
-  const origin = typeof flags.origin === "string" ? flags.origin.replace(/\/+$/u, "") : DEFAULT_ORIGIN;
+  let origin = DEFAULT_ORIGIN;
+  if (typeof flags.origin === "string") {
+    const validatedOrigin = validateOrigin(flags.origin.trim());
+    if (!validatedOrigin.ok) {
+      process.stderr.write(`${validatedOrigin.error}\n`);
+      process.exitCode = 2;
+      return;
+    }
+    origin = validatedOrigin.origin;
+  }
+
+  let timeoutMs = DEFAULT_TIMEOUT_MS;
+  if (flags["timeout-ms"] !== undefined) {
+    const rawTimeout = String(flags["timeout-ms"]).trim();
+    const parsedTimeout = /^\d+$/u.test(rawTimeout) ? Number(rawTimeout) : Number.NaN;
+    if (!Number.isSafeInteger(parsedTimeout) || parsedTimeout < 1 || parsedTimeout > 300_000) {
+      process.stderr.write("Invalid --timeout-ms: must be an integer between 1 and 300000.\n");
+      process.exitCode = 2;
+      return;
+    }
+    timeoutMs = parsedTimeout;
+  }
+
   const sandbox = Boolean(flags.sandbox);
   const compact = Boolean(flags.compact);
-  const apiKey = resolveKey(typeof flags.key === "string" ? flags.key : null);
 
   if (cmd === "login") {
-    const key = positionals[1]?.trim();
-    if (!key) {
+    if (positionals.length !== 2 || !positionals[1]?.trim()) {
       process.stderr.write("Usage: chadpicks login <cp_live_...>\n");
+      process.exitCode = 2;
+      return;
+    }
+    const key = positionals[1].trim().replace(/^Bearer\s+/iu, "").trim();
+    if (!key.startsWith("cp_live_") || key.length < 16 || key.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(key)) {
+      process.stderr.write("Invalid API key: expected a single cp_live_... personal API key with no whitespace.\n");
       process.exitCode = 2;
       return;
     }
@@ -238,6 +328,18 @@ async function main() {
     process.stdout.write(`Saved API key to ${CONFIG_PATH} (mode 0600).\n`);
     return;
   }
+
+  const keyResult = resolveKey({
+    flagKey: typeof flags.key === "string" ? flags.key : null,
+    origin,
+    sandbox,
+  });
+  if (!keyResult.ok) {
+    process.stderr.write(`${keyResult.error}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const apiKey = keyResult.apiKey;
 
   if (cmd === "logout") {
     if (existsSync(CONFIG_PATH)) rmSync(CONFIG_PATH);
@@ -265,25 +367,25 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "sandbox-key") {
-    const data = await apiFetch(origin, "/sandbox/api/v1/keys", { method: "POST" });
+    const data = await apiFetch(origin, "/sandbox/api/v1/keys", { method: "POST", timeoutMs });
     printJson(data, compact);
     return;
   }
 
   if (cmd === "stats") {
     const q = buildQuery([["league", flags.league]]);
-    printJson(await apiFetch(origin, `/api/v1/stats${q}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/stats${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "bookmakers") {
     const q = buildQuery([["league", flags.league]]);
-    printJson(await apiFetch(origin, `/api/v1/bookmakers${q}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/bookmakers${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "leagues") {
-    printJson(await apiFetch(origin, "/api/v1/leagues", { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, "/api/v1/leagues", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
@@ -294,7 +396,7 @@ Antigravity CLI (flags before server name):
       ["limit", flags.limit],
       ["cursor", flags.cursor],
     ]);
-    printJson(await apiFetch(origin, `/api/v1/ledger${q}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/ledger${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
@@ -307,7 +409,7 @@ Antigravity CLI (flags before server name):
     }
     const encodedId = encodeSinglePathSegment(rawId, "pick_id");
     if (!encodedId) return;
-    const resp = await apiFetch(origin, `/api/v1/ledger/${encodedId}`, { apiKey, sandbox });
+    const resp = await apiFetch(origin, `/api/v1/ledger/${encodedId}`, { apiKey, sandbox, timeoutMs });
     if (!resp) return;
     const ledgerEntry = resp && typeof resp === "object" && resp.entry && typeof resp.entry === "object" ? resp.entry : resp;
     const localVerification = verifyOpenedLedgerLocally(ledgerEntry);
@@ -324,12 +426,12 @@ Antigravity CLI (flags before server name):
       ["league", flags.league],
       ["include_upcoming", flags.upcoming ? "1" : undefined],
     ]);
-    printJson(await apiFetch(origin, `/api/v1/picks/today${q}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/picks/today${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "free") {
-    printJson(await apiFetch(origin, "/api/v1/picks/today?free=1", { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, "/api/v1/picks/today?free=1", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
@@ -341,7 +443,7 @@ Antigravity CLI (flags before server name):
       ["limit", flags.limit],
       ["cursor", flags.cursor],
     ]);
-    printJson(await apiFetch(origin, `/api/v1/picks${q}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/picks${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
@@ -354,17 +456,17 @@ Antigravity CLI (flags before server name):
     }
     const encodedId = encodeSinglePathSegment(rawId, "pick_id");
     if (!encodedId) return;
-    printJson(await apiFetch(origin, `/api/v1/picks/${encodedId}`, { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, `/api/v1/picks/${encodedId}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "me") {
-    printJson(await apiFetch(origin, "/api/v1/me", { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, "/api/v1/me", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "tails") {
-    printJson(await apiFetch(origin, "/api/v1/tails", { apiKey, sandbox }), compact);
+    printJson(await apiFetch(origin, "/api/v1/tails", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 

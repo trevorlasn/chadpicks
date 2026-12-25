@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "chadpicks",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Sports and esports picks, verified Season I track record, frozen multi-venue odds comparisons, and SHA-256 Proof Ledger from ChadPicks (chadpicks.com). Bundles the CLI, remote MCP server config, and five skills.",
   "author": {
     "name": "ChadPicks",
