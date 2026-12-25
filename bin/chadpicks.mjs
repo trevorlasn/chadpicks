@@ -268,14 +268,15 @@ Antigravity CLI (flags before server name):
       process.exitCode = 2;
       return;
     }
-    const entry = await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox });
-    if (!entry) return;
-    const localVerification = verifyOpenedLedgerLocally(entry);
+    const resp = await apiFetch(origin, `/api/v1/ledger/${encodeURIComponent(id)}`, { apiKey, sandbox });
+    if (!resp) return;
+    const ledgerEntry = resp && typeof resp === "object" && resp.entry && typeof resp.entry === "object" ? resp.entry : resp;
+    const localVerification = verifyOpenedLedgerLocally(ledgerEntry);
     if (localVerification) {
-      entry.localVerification = localVerification;
+      resp.localVerification = localVerification;
       if (!localVerification.verified) process.exitCode = 1;
     }
-    printJson(entry, compact);
+    printJson(resp, compact);
     return;
   }
 
