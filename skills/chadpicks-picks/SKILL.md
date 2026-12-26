@@ -22,7 +22,7 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 
 ## MCP Tools (`https://chadpicks.com/mcp`)
 
-- `get_picks_today` (optional `league`, `include_upcoming`)
+- `get_picks_today` (optional `league`, `free`, `include_upcoming`)
 - `get_free_pick_today`
 - `get_pick` (`pick_id`)
 - `list_settled_picks` (`league`, `date`, `limit`, `cursor`)

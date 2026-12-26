@@ -18,7 +18,7 @@
 - **OAuth 2.1 + `agent_auth`:** `https://chadpicks.com/.well-known/oauth-authorization-server` (PKCE S256, RFC 7591 DCR at `/oauth/register`, anonymous `agent_auth` at `/oauth/agent/identity` restricted to `stats:read bookmakers:read ledger:read`)
 - **Sandbox (no signup):** `POST https://chadpicks.com/sandbox/api/v1/keys` returns a stateless `cp_test_...` key for `/sandbox/api/v1/*`
 - **Product MCP Server:** `https://chadpicks.com/mcp` (registry: `com.chadpicks/mcp`)
-- **CLI:** `npx -y github:trevorlasn/chadpicks <command>`
+- **CLI:** `npx -y chadpicks <command>`
 
 ## Skills
 

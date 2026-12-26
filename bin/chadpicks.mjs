@@ -3,21 +3,46 @@
  * Official ChadPicks CLI (https://chadpicks.com).
  * Zero runtime dependencies; uses Node.js built-in fetch.
  */
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const VERSION = typeof PKG.version === "string" ? PKG.version : "1.0.2";
+const VERSION = typeof PKG.version === "string" ? PKG.version : "1.0.3";
 const DEFAULT_ORIGIN = "https://chadpicks.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
-const CONFIG_PATH = join(homedir(), ".config", "chadpicks", "config.json");
+const MAX_AUTO_RETRY_AFTER_MS = 5_000;
+
+function resolveConfigPath() {
+  const xdg = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdg && isAbsolute(xdg)) {
+    return join(xdg, "chadpicks", "config.json");
+  }
+  try {
+    const home = homedir()?.trim();
+    return home ? join(home, ".config", "chadpicks", "config.json") : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadSavedKey() {
-  if (!existsSync(CONFIG_PATH)) return null;
+  const configPath = resolveConfigPath();
+  if (!configPath || !existsSync(configPath)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+    if (lstatSync(configPath).isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(configPath, "utf8"));
     return typeof parsed?.apiKey === "string" && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
   } catch {
     return null;
@@ -25,9 +50,40 @@ function loadSavedKey() {
 }
 
 function saveKey(apiKey) {
-  mkdirSync(dirname(CONFIG_PATH), { recursive: true, mode: 0o700 });
-  writeFileSync(CONFIG_PATH, `${JSON.stringify({ apiKey }, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(CONFIG_PATH, 0o600);
+  const configPath = resolveConfigPath();
+  if (!configPath) {
+    throw new Error(
+      "Cannot determine home config directory to save API key. Set HOME or an absolute XDG_CONFIG_HOME, or pass CHADPICKS_API_KEY / --key.",
+    );
+  }
+  const dir = dirname(configPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  try {
+    if (lstatSync(configPath).isSymbolicLink()) {
+      throw new Error(`Refusing to write API key through symbolic link: ${configPath}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  const tmpPath = `${configPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify({ apiKey }, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    chmodSync(tmpPath, 0o600);
+    renameSync(tmpPath, configPath);
+    return configPath;
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw err;
+  }
 }
 
 function resolveKey({ flagKey, origin, sandbox }) {
@@ -199,23 +255,85 @@ function buildQuery(entries) {
   return q ? `?${q}` : "";
 }
 
+function parseRetryAfterSeconds(raw, nowMs = Date.now()) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/u.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs) || !Number.isFinite(nowMs)) return null;
+  return Math.max(0, Math.ceil((dateMs - nowMs) / 1000));
+}
+
 async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox = false, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const base = sandbox ? `${origin}/sandbox` : origin;
   const headers = { accept: "application/json", "user-agent": `chadpicks-cli/${VERSION}` };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const res = await fetch(`${base}${path}`, {
+
+  let res = await fetch(`${base}${path}`, {
     method,
     headers,
     signal: AbortSignal.timeout(timeoutMs),
   });
+  let retryAfterSeconds = res.status === 429 ? parseRetryAfterSeconds(res.headers.get("retry-after")) : null;
+  if (
+    res.status === 429 &&
+    retryAfterSeconds !== null &&
+    retryAfterSeconds * 1000 <= Math.min(MAX_AUTO_RETRY_AFTER_MS, Math.max(0, timeoutMs - 500))
+  ) {
+    const waitMs = Math.max(100, retryAfterSeconds * 1000);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    retryAfterSeconds = res.status === 429 ? parseRetryAfterSeconds(res.headers.get("retry-after")) : null;
+  }
+
   const text = await res.text();
+  const trimmed = text.trim();
   let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = { raw: text };
+  if (trimmed === "") {
+    data = res.ok
+      ? { ok: true, status: res.status }
+      : {
+          error: {
+            code: `HTTP_${res.status}`,
+            status: res.status,
+            message: res.statusText || `HTTP ${res.status}`,
+          },
+        };
+  } else {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = res.ok
+        ? { status: res.status, raw: text.slice(0, 2000) }
+        : {
+            error: {
+              code: `HTTP_${res.status}`,
+              status: res.status,
+              message: res.statusText || `HTTP ${res.status}`,
+              raw: text.slice(0, 2000),
+            },
+          };
+    }
   }
   if (!res.ok) {
+    if (
+      res.status === 429 &&
+      retryAfterSeconds !== null &&
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      data.retryAfterSeconds === undefined
+    ) {
+      data = { ...data, retryAfterSeconds };
+    }
     process.stderr.write(`${JSON.stringify(data, null, 2)}\n`);
     process.exitCode = 1;
     return null;
@@ -241,7 +359,7 @@ Commands (public, no key required):
 
 Commands (All Access API key required on production; use --sandbox for fixtures):
   today [--league <slug>] [--upcoming]                 Today's slate (plus upcoming days with --upcoming)
-  free                                                 Today's designated free pick
+  free [--league <slug>] [--upcoming]                  Today's designated free pick
   picks [--league <slug>] [--status settled|open|all]  Paginated pick archive
         [--date YYYY-MM-DD] [--limit <1-100>] [--cursor <token>]
   pick <pick_id>                                       Single pick by ID
@@ -262,6 +380,13 @@ Global flags:
   -v, --version                                        Print version
   -h, --help                                           Show this help
 `);
+}
+
+function rejectExtraPositionals(positionals, maxCount, cmd, usage) {
+  if (positionals.length <= maxCount) return false;
+  process.stderr.write(`Unexpected positional argument "${positionals[maxCount]}" for "${cmd}".\nUsage: ${usage}\n`);
+  process.exitCode = 2;
+  return true;
 }
 
 function printJson(value, compact) {
@@ -324,8 +449,15 @@ async function main() {
       process.exitCode = 2;
       return;
     }
-    saveKey(key);
-    process.stdout.write(`Saved API key to ${CONFIG_PATH} (mode 0600).\n`);
+    let savedPath;
+    try {
+      savedPath = saveKey(key);
+    } catch (err) {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`Saved API key to ${savedPath} (mode 0600).\n`);
     return;
   }
 
@@ -342,12 +474,15 @@ async function main() {
   const apiKey = keyResult.apiKey;
 
   if (cmd === "logout") {
-    if (existsSync(CONFIG_PATH)) rmSync(CONFIG_PATH);
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks logout")) return;
+    const configPath = resolveConfigPath();
+    if (configPath && existsSync(configPath)) rmSync(configPath);
     process.stdout.write("Removed saved API key.\n");
     return;
   }
 
   if (cmd === "mcp-url") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks mcp-url")) return;
     const mcpUrl = `${origin}/mcp`;
     process.stdout.write(`MCP endpoint: ${mcpUrl}
 Docs:         ${mcpUrl}
@@ -367,29 +502,34 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "sandbox-key") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks sandbox-key")) return;
     const data = await apiFetch(origin, "/sandbox/api/v1/keys", { method: "POST", timeoutMs });
     printJson(data, compact);
     return;
   }
 
   if (cmd === "stats") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks stats [--league <slug>]")) return;
     const q = buildQuery([["league", flags.league]]);
     printJson(await apiFetch(origin, `/api/v1/stats${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "bookmakers") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks bookmakers [--league <slug>]")) return;
     const q = buildQuery([["league", flags.league]]);
     printJson(await apiFetch(origin, `/api/v1/bookmakers${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "leagues") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks leagues")) return;
     printJson(await apiFetch(origin, "/api/v1/leagues", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "ledger") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks ledger [--league <slug>] [--state sealed|opened] [--limit <1-100>] [--cursor <token>]")) return;
     const q = buildQuery([
       ["league", flags.league],
       ["state", flags.state],
@@ -407,6 +547,7 @@ Antigravity CLI (flags before server name):
       process.exitCode = 2;
       return;
     }
+    if (rejectExtraPositionals(positionals, 2, cmd, "chadpicks verify <pick_id>")) return;
     const encodedId = encodeSinglePathSegment(rawId, "pick_id");
     if (!encodedId) return;
     const resp = await apiFetch(origin, `/api/v1/ledger/${encodedId}`, { apiKey, sandbox, timeoutMs });
@@ -422,6 +563,7 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "today") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks today [--league <slug>] [--upcoming]")) return;
     const q = buildQuery([
       ["league", flags.league],
       ["include_upcoming", flags.upcoming ? "1" : undefined],
@@ -431,11 +573,18 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "free") {
-    printJson(await apiFetch(origin, "/api/v1/picks/today?free=1", { apiKey, sandbox, timeoutMs }), compact);
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks free [--league <slug>] [--upcoming]")) return;
+    const q = buildQuery([
+      ["free", "1"],
+      ["league", flags.league],
+      ["include_upcoming", flags.upcoming ? "1" : undefined],
+    ]);
+    printJson(await apiFetch(origin, `/api/v1/picks/today${q}`, { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "picks") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks picks [--league <slug>] [--status settled|open|all] [--date YYYY-MM-DD] [--limit <1-100>] [--cursor <token>]")) return;
     const q = buildQuery([
       ["league", flags.league],
       ["status", flags.status],
@@ -454,6 +603,7 @@ Antigravity CLI (flags before server name):
       process.exitCode = 2;
       return;
     }
+    if (rejectExtraPositionals(positionals, 2, cmd, "chadpicks pick <pick_id>")) return;
     const encodedId = encodeSinglePathSegment(rawId, "pick_id");
     if (!encodedId) return;
     printJson(await apiFetch(origin, `/api/v1/picks/${encodedId}`, { apiKey, sandbox, timeoutMs }), compact);
@@ -461,11 +611,13 @@ Antigravity CLI (flags before server name):
   }
 
   if (cmd === "me") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks me")) return;
     printJson(await apiFetch(origin, "/api/v1/me", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
 
   if (cmd === "tails") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks tails")) return;
     printJson(await apiFetch(origin, "/api/v1/tails", { apiKey, sandbox, timeoutMs }), compact);
     return;
   }
