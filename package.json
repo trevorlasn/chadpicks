@@ -1,6 +1,6 @@
 {
   "name": "chadpicks",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Official CLI for ChadPicks (chadpicks.com): sports and esports picks, verified track record, bookmaker odds, SHA-256 proof ledger, and MCP client setup.",
   "homepage": "https://chadpicks.com",
   "repository": {
@@ -35,6 +35,10 @@
     "analytics",
     "mcp",
     "prediction-markets",
-    "odds"
+    "odds",
+    "stripe",
+    "mpp",
+    "ucp",
+    "acp"
   ]
 }

@@ -146,8 +146,23 @@ function validateOrigin(raw) {
   return { ok: true, origin: parsed.origin };
 }
 
-const BOOLEAN_FLAGS = new Set(["sandbox", "compact", "help", "version", "upcoming"]);
-const VALUE_FLAGS = new Set(["league", "state", "limit", "cursor", "status", "date", "key", "origin", "timeout-ms"]);
+const BOOLEAN_FLAGS = new Set(["sandbox", "compact", "help", "version", "upcoming", "save"]);
+const VALUE_FLAGS = new Set([
+  "league",
+  "state",
+  "limit",
+  "cursor",
+  "status",
+  "date",
+  "key",
+  "origin",
+  "timeout-ms",
+  "interval",
+  "email",
+  "key-name",
+  "idempotency-key",
+  "claim-token",
+]);
 
 function parseBooleanValue(raw) {
   const normalized = String(raw).trim().toLowerCase();
@@ -268,19 +283,30 @@ function parseRetryAfterSeconds(raw, nowMs = Date.now()) {
   return Math.max(0, Math.ceil((dateMs - nowMs) / 1000));
 }
 
-async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox = false, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function apiFetch(
+  origin,
+  path,
+  { method = "GET", apiKey = null, sandbox = false, timeoutMs = DEFAULT_TIMEOUT_MS, body = undefined, extraHeaders = {} } = {},
+) {
   const base = sandbox ? `${origin}/sandbox` : origin;
-  const headers = { accept: "application/json", "user-agent": `chadpicks-cli/${VERSION}` };
-  if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+  const headers = { accept: "application/json", "user-agent": `chadpicks-cli/${VERSION}`, ...extraHeaders };
+  if (apiKey && !headers.authorization) headers.authorization = `Bearer ${apiKey}`;
+  let serializedBody;
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    serializedBody = JSON.stringify(body);
+  }
 
   let res = await fetch(`${base}${path}`, {
     method,
     headers,
+    body: serializedBody,
     signal: AbortSignal.timeout(timeoutMs),
   });
   let retryAfterSeconds = res.status === 429 ? parseRetryAfterSeconds(res.headers.get("retry-after")) : null;
   if (
     res.status === 429 &&
+    (method === "GET" || method === "HEAD" || headers["idempotency-key"]) &&
     retryAfterSeconds !== null &&
     retryAfterSeconds * 1000 <= Math.min(MAX_AUTO_RETRY_AFTER_MS, Math.max(0, timeoutMs - 500))
   ) {
@@ -289,6 +315,7 @@ async function apiFetch(origin, path, { method = "GET", apiKey = null, sandbox =
     res = await fetch(`${base}${path}`, {
       method,
       headers,
+      body: serializedBody,
       signal: AbortSignal.timeout(timeoutMs),
     });
     retryAfterSeconds = res.status === 429 ? parseRetryAfterSeconds(res.headers.get("retry-after")) : null;
@@ -356,6 +383,17 @@ Commands (public, no key required):
   verify <pick_id>                                     Inspect and locally verify one pick's SHA-256 commitment
   sandbox-key                                          Mint a free stateless cp_test_ sandbox key
   mcp-url                                              Print remote MCP URL and client commands
+
+Commands (Agent Stripe Checkout — USD fiat, automatic API key claim):
+  checkout [--interval month|year] [--email <addr>]    Create a Stripe Checkout session + one-time cp_chk_ claim token
+           [--key-name <label>] [--idempotency-key <k>]
+  checkout-status <session_id> --claim-token <tok>     Poll checkout payment status (or set CHADPICKS_CLAIM_TOKEN)
+  checkout-claim <session_id> --claim-token <tok>      Claim live All Access API key after payment (--save stores it)
+                 [--idempotency-key <k>] [--save]
+
+Pay-per-call (Stripe MPP HTTP 402 via Shared Payment Tokens, USD fiat):
+  GET /api/v1/mpp/picks/today ($2.00) · GET /api/v1/mpp/picks/{id} ($1.00)
+  Commerce discovery: /.well-known/ucp · /.well-known/acp.json · /.well-known/agent-card.json (AP2)
 
 Commands (All Access API key required on production; use --sandbox for fixtures):
   today [--league <slug>] [--upcoming]                 Today's slate (plus upcoming days with --upcoming)
@@ -504,6 +542,109 @@ Antigravity CLI (flags before server name):
   if (cmd === "sandbox-key") {
     if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks sandbox-key")) return;
     const data = await apiFetch(origin, "/sandbox/api/v1/keys", { method: "POST", timeoutMs });
+    printJson(data, compact);
+    return;
+  }
+
+  if (cmd === "checkout") {
+    if (rejectExtraPositionals(positionals, 1, cmd, "chadpicks checkout [--interval month|year] [--email <addr>] [--key-name <label>] [--idempotency-key <key>]")) return;
+    if (sandbox) {
+      process.stderr.write('Refusing to run "checkout" with --sandbox; Stripe Checkout runs against production or an explicit --origin.\n');
+      process.exitCode = 2;
+      return;
+    }
+    const payload = {};
+    if (flags.interval !== undefined) {
+      const interval = String(flags.interval).trim().toLowerCase();
+      if (interval !== "month" && interval !== "year") {
+        process.stderr.write('Invalid --interval: expected "month" or "year".\n');
+        process.exitCode = 2;
+        return;
+      }
+      payload.interval = interval;
+    }
+    if (flags.email !== undefined) payload.email = String(flags.email).trim();
+    if (flags["key-name"] !== undefined) payload.key_name = String(flags["key-name"]).trim();
+    const extraHeaders = {};
+    if (flags["idempotency-key"] !== undefined) {
+      const idemKey = String(flags["idempotency-key"]).trim();
+      if (!idemKey || /[\s\u0000-\u001f\u007f]/u.test(idemKey) || idemKey.length > 255) {
+        process.stderr.write("Invalid --idempotency-key: expected 1-255 visible ASCII characters.\n");
+        process.exitCode = 2;
+        return;
+      }
+      extraHeaders["idempotency-key"] = idemKey;
+    }
+    const data = await apiFetch(origin, "/api/v1/checkout", {
+      method: "POST",
+      body: payload,
+      extraHeaders,
+      timeoutMs,
+    });
+    printJson(data, compact);
+    return;
+  }
+
+  if (cmd === "checkout-status" || cmd === "checkout-claim") {
+    const rawSessionId = positionals[1];
+    const usage =
+      cmd === "checkout-status"
+        ? "chadpicks checkout-status <session_id> --claim-token <cp_chk_...>"
+        : "chadpicks checkout-claim <session_id> --claim-token <cp_chk_...> [--idempotency-key <key>] [--save]";
+    if (!rawSessionId) {
+      process.stderr.write(`Usage: ${usage}\n`);
+      process.exitCode = 2;
+      return;
+    }
+    if (rejectExtraPositionals(positionals, 2, cmd, usage)) return;
+    if (sandbox) {
+      process.stderr.write(`Refusing to run "${cmd}" with --sandbox.\n`);
+      process.exitCode = 2;
+      return;
+    }
+    const encodedSessionId = encodeSinglePathSegment(rawSessionId, "session_id");
+    if (!encodedSessionId) return;
+    const rawToken =
+      typeof flags["claim-token"] === "string"
+        ? flags["claim-token"]
+        : origin === DEFAULT_ORIGIN
+          ? process.env.CHADPICKS_CLAIM_TOKEN ?? ""
+          : "";
+    const claimToken = rawToken.trim().replace(/^Bearer\s+/iu, "").trim();
+    if (!claimToken || !claimToken.startsWith("cp_chk_") || /[\s\u0000-\u001f\u007f]/u.test(claimToken)) {
+      process.stderr.write("Missing or invalid claim token: pass --claim-token cp_chk_... (or set CHADPICKS_CLAIM_TOKEN).\n");
+      process.exitCode = 2;
+      return;
+    }
+    const extraHeaders = { authorization: `Bearer ${claimToken}` };
+    if (cmd === "checkout-claim" && flags["idempotency-key"] !== undefined) {
+      const idemKey = String(flags["idempotency-key"]).trim();
+      if (!idemKey || /[\s\u0000-\u001f\u007f]/u.test(idemKey) || idemKey.length > 255) {
+        process.stderr.write("Invalid --idempotency-key: expected 1-255 visible ASCII characters.\n");
+        process.exitCode = 2;
+        return;
+      }
+      extraHeaders["idempotency-key"] = idemKey;
+    }
+    const endpoint =
+      cmd === "checkout-status"
+        ? `/api/v1/checkout/${encodedSessionId}`
+        : `/api/v1/checkout/${encodedSessionId}/claim`;
+    const data = await apiFetch(origin, endpoint, {
+      method: cmd === "checkout-status" ? "GET" : "POST",
+      extraHeaders,
+      timeoutMs,
+    });
+    if (cmd === "checkout-claim" && data && flags.save) {
+      const claimedKey = typeof data.api_key === "string" ? data.api_key.trim() : "";
+      if (
+        (claimedKey.startsWith("cp_live_") || claimedKey.startsWith("cp_at_")) &&
+        !/[\s\u0000-\u001f\u007f]/u.test(claimedKey)
+      ) {
+        const savedPath = saveKey(claimedKey);
+        process.stderr.write(`Saved claimed API key to ${savedPath} (mode 0600).\n`);
+      }
+    }
     printJson(data, compact);
     return;
   }

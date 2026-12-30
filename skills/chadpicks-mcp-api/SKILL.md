@@ -15,6 +15,9 @@ Connect AI agents and scripts to [ChadPicks](https://chadpicks.com/developers) o
 - **Docs MCP Server (public, zero auth):** `https://chadpicks.com/docs/mcp`
 - **Official MCP Registry:** `https://registry.modelcontextprotocol.io/v0.1/servers/com.chadpicks%2Fmcp/versions/latest` (`com.chadpicks/mcp`)
 - **Auth Guide:** `https://chadpicks.com/auth.md` · **API Keys:** `https://chadpicks.com/account#api-keys`
+- **Agent Stripe Checkout:** `POST https://chadpicks.com/api/v1/checkout` (returns `checkout_url` + one-time `cp_chk_` claim token), poll `GET /api/v1/checkout/{session_id}`, then `POST /api/v1/checkout/{session_id}/claim` for a live All Access key (also available via MCP tool `create_checkout_session`)
+- **Stripe MPP Pay-Per-Call (HTTP 402, USD fiat):** `GET https://chadpicks.com/api/v1/mpp/picks/today` ($2.00) and `GET https://chadpicks.com/api/v1/mpp/picks/{id}` ($1.00) via Stripe Shared Payment Tokens
+- **Commerce Discovery:** `https://chadpicks.com/.well-known/ucp` (UCP) · `https://chadpicks.com/.well-known/acp.json` (ACP) · `https://chadpicks.com/.well-known/agent-card.json` (AP2)
 
 ## Connect an MCP Client
 
@@ -63,4 +66,6 @@ curl -s -H "Authorization: Bearer $KEY" https://chadpicks.com/sandbox/api/v1/pic
 ```bash
 npx -y chadpicks stats
 npx -y chadpicks mcp-url
+npx -y chadpicks checkout --interval month
+npx -y chadpicks checkout-claim cs_live_... --claim-token cp_chk_... --save
 ```

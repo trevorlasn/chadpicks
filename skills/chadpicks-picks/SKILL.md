@@ -9,7 +9,8 @@ Use this skill when reading live or settled sports and esports picks from [ChadP
 
 ## Authentication
 
-- **Production pick endpoints and MCP pick tools** require an active **All Access** personal API key (`cp_live_...`) created at `https://chadpicks.com/account#api-keys`. Send `Authorization: Bearer cp_live_...` or `X-API-Key: cp_live_...`.
+- **Production pick endpoints and MCP pick tools** require an active **All Access** personal API key (`cp_live_...`) created at `https://chadpicks.com/account#api-keys`, or provisioned automatically via Agent Stripe Checkout (`POST https://chadpicks.com/api/v1/checkout`, MCP `create_checkout_session`, or `npx -y chadpicks checkout`). Send `Authorization: Bearer cp_live_...` or `X-API-Key: cp_live_...`.
+- **Single-call Stripe MPP (HTTP 402, no subscription):** `GET https://chadpicks.com/api/v1/mpp/picks/today` ($2.00 USD) and `GET https://chadpicks.com/api/v1/mpp/picks/{id}` ($1.00 USD) accept Stripe Shared Payment Tokens via `Authorization: Payment <credential>` and return a `Payment-Receipt` header.
 - Missing key returns `401 Unauthorized`; Free or lapsed accounts return `403 SUBSCRIPTION_REQUIRED`.
 - **Sandbox (no signup):** mint a synthetic `cp_test_...` key via `POST https://chadpicks.com/sandbox/api/v1/keys` and call `/sandbox/api/v1/picks*`.
 - Free website reading: today's free pick is visible at `https://chadpicks.com/free-picks` and settled picks at `https://chadpicks.com/archive`.

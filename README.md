@@ -8,6 +8,7 @@ Official zero-dependency CLI and agent skills for [ChadPicks](https://chadpicks.
 - REST API Docs: https://chadpicks.com/api (OpenAPI 3.1: https://chadpicks.com/openapi.json)
 - MCP Server Docs: https://chadpicks.com/mcp
 - Developer Portal: https://chadpicks.com/developers
+- Commerce Discovery: https://chadpicks.com/.well-known/ucp (UCP) · https://chadpicks.com/.well-known/acp.json (ACP) · https://chadpicks.com/.well-known/agent-card.json (AP2)
 - npm Package: https://www.npmjs.com/package/chadpicks
 - Official MCP Registry: https://registry.modelcontextprotocol.io/v0.1/servers/com.chadpicks%2Fmcp/versions/latest
 
@@ -26,7 +27,16 @@ npx -y chadpicks verify 93
 
 # Instant stateless sandbox key (no signup)
 npx -y chadpicks sandbox-key
+
+# Agent Stripe Checkout (USD fiat) + automatic live API key claim
+npx -y chadpicks checkout --interval month
+npx -y chadpicks checkout-status cs_live_... --claim-token cp_chk_...
+npx -y chadpicks checkout-claim cs_live_... --claim-token cp_chk_... --save
 ```
+
+Pay-per-call without a subscription (Stripe Machine Payments Protocol, HTTP 402 via Shared Payment Tokens, USD fiat):
+- `GET https://chadpicks.com/api/v1/mpp/picks/today` ($2.00)
+- `GET https://chadpicks.com/api/v1/mpp/picks/{id}` ($1.00)
 
 Live pick endpoints require an active **All Access** API key (`cp_live_...`) from https://chadpicks.com/account#api-keys:
 
